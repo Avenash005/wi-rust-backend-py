@@ -8,7 +8,6 @@ import LogsView from './components/LogsView';
 import UploadForm from './components/UploadForm';
 import SettingsView from './components/SettingsView';
 import DeniedView from './components/DeniedView';
-import GoogleAccountSelector from './components/GoogleAccountSelector';
 
 export default function App() {
   const [user, setUser] = useState(null);
@@ -20,9 +19,6 @@ export default function App() {
   // Search state
   const [searchValue, setSearchValue] = useState('');
   const [logsQuery, setLogsQuery] = useState('');
-
-  // Google SSO selector modal state
-  const [isGoogleSelectorOpen, setIsGoogleSelectorOpen] = useState(false);
 
   useEffect(() => {
     checkAuth();
@@ -67,31 +63,6 @@ export default function App() {
         await checkAuth();
       } else {
         setLoginError(data.error || 'Login failed. Please check credentials.');
-      }
-    } catch (err) {
-      console.error(err);
-      setLoginError('Network error. Please try again.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleLogin = async ({ email, name }) => {
-    setLoading(true);
-    setLoginError('');
-    setIsGoogleSelectorOpen(false);
-    try {
-      const response = await fetch('/api/auth/google-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, name })
-      });
-
-      const data = await response.json();
-      if (response.ok) {
-        await checkAuth();
-      } else {
-        setLoginError(data.error || 'Google login failed.');
       }
     } catch (err) {
       console.error(err);
@@ -242,19 +213,11 @@ export default function App() {
   // Login view
   if (!user) {
     return (
-      <>
-        <LoginView
-          onLogin={handleLogin}
-          onGoogleClick={() => setIsGoogleSelectorOpen(true)}
-          error={loginError}
-          isLoading={loading}
-        />
-        <GoogleAccountSelector
-          isOpen={isGoogleSelectorOpen}
-          onClose={() => setIsGoogleSelectorOpen(false)}
-          onSelect={handleGoogleLogin}
-        />
-      </>
+      <LoginView
+        onLogin={handleLogin}
+        error={loginError}
+        isLoading={loading}
+      />
     );
   }
 

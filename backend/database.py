@@ -1,149 +1,84 @@
 import os
-import psycopg2
-import bcrypt
+import re
 from datetime import datetime
+from pymongo import MongoClient
 
 class Database:
-    def get_conn(self):
-        return psycopg2.connect(
-            host="localhost",
-            database="postgres",
-            user="postgres",
-            password="",
-            port=5435
-        )
+    def __init__(self):
+        mongo_uri = os.getenv("MONGO_URI", "mongodb://localhost:27017/")
+        self.client = MongoClient(mongo_uri)
+        self.db = self.client.netmeds_db
 
     # Authentication
     def get_user_by_email(self, email: str):
-        conn = self.get_conn()
-        cur = conn.cursor()
         try:
-            cur.execute(
-                "SELECT id, name, email, password_hash, role FROM users WHERE LOWER(email) = LOWER(%s);",
-                (email.strip(),)
-            )
-            row = cur.fetchone()
-            if row:
-                return {
-                    "id": row[0],
-                    "name": row[1],
-                    "email": row[2],
-                    "passwordHash": row[3],
-                    "role": row[4]
-                }
+            user = self.db.users.find_one({"email": {"$regex": f"^{re.escape(email.strip())}$", "$options": "i"}})
+            if user:
+                user["id"] = user.get("_id")
+                return user
             return None
-        finally:
-            cur.close()
-            conn.close()
+        except Exception as e:
+            print(f"Error getting user by email: {e}")
+            return None
 
     def get_user_by_id(self, user_id: str):
-        conn = self.get_conn()
-        cur = conn.cursor()
         try:
-            cur.execute(
-                "SELECT id, name, email, password_hash, role FROM users WHERE id = %s;",
-                (user_id,)
-            )
-            row = cur.fetchone()
-            if row:
-                return {
-                    "id": row[0],
-                    "name": row[1],
-                    "email": row[2],
-                    "passwordHash": row[3],
-                    "role": row[4]
-                }
+            user = self.db.users.find_one({"_id": user_id})
+            if user:
+                user["id"] = user.get("_id")
+                return user
             return None
-        finally:
-            cur.close()
-            conn.close()
+        except Exception as e:
+            print(f"Error getting user by ID: {e}")
+            return None
 
     def verify_password(self, plain_password: str, password_hash: str) -> bool:
         if not password_hash:
             return False
+        import bcrypt
         try:
             return bcrypt.checkpw(plain_password.encode("utf-8"), password_hash.encode("utf-8"))
         except Exception:
             return False
 
-    def get_or_create_google_user(self, email: str, name: str):
-        conn = self.get_conn()
-        cur = conn.cursor()
-        try:
-            user = self.get_user_by_email(email)
-            if user:
-                return user
-
-            # Create new Google user (default to Admin role)
-            cur.execute("SELECT COUNT(*) FROM users;")
-            count = cur.fetchone()[0]
-            new_id = f"ADM-{100 + count}"
-
-            cur.execute(
-                "INSERT INTO users (id, name, email, password_hash, role) VALUES (%s, %s, %s, %s, %s) RETURNING id, name, email, role;",
-                (new_id, name, email.strip().lower(), None, "Admin")
-            )
-            conn.commit()
-            
-            return {
-                "id": new_id,
-                "name": name,
-                "email": email.strip().lower(),
-                "passwordHash": None,
-                "role": "Admin"
-            }
-        except Exception as e:
-            conn.rollback()
-            raise e
-        finally:
-            cur.close()
-            conn.close()
-
     # Stats
     def get_dashboard_stats(self):
-        conn = self.get_conn()
-        cur = conn.cursor()
         try:
-            cur.execute("SELECT pending, approved, rejected, pending_today, approved_today, rejected_today FROM stats LIMIT 1;")
-            row = cur.fetchone()
-            if row:
+            stats = self.db.stats.find_one({"_id": "dashboard_stats"})
+            if stats:
                 return {
-                    "pending": row[0],
-                    "approved": row[1],
-                    "rejected": row[2],
-                    "pendingToday": row[3],
-                    "approvedToday": row[4],
-                    "rejectedToday": row[5]
+                    "pending": stats.get("pending", 0),
+                    "approved": stats.get("approved", 0),
+                    "rejected": stats.get("rejected", 0),
+                    "pendingToday": stats.get("pendingToday", 0),
+                    "approvedToday": stats.get("approvedToday", 0),
+                    "rejectedToday": stats.get("rejectedToday", 0)
                 }
             return {
                 "pending": 0, "approved": 0, "rejected": 0,
                 "pendingToday": 0, "approvedToday": 0, "rejectedToday": 0
             }
-        finally:
-            cur.close()
-            conn.close()
+        except Exception as e:
+            print(f"Error getting dashboard stats: {e}")
+            return {}
 
     # Recent Activity (latest 4 items)
     def get_recent_activity(self):
-        conn = self.get_conn()
-        cur = conn.cursor()
         try:
-            # Get latest 4 logs ordered by timestamp/id desc
-            cur.execute("SELECT id, medicine_name, action, timestamp FROM logs ORDER BY id DESC LIMIT 4;")
-            rows = cur.fetchall()
-            
+            # Query latest 4 logs sorted by timestamp or ID descending
+            cursor = self.db.logs.find().sort("_id", -1).limit(4)
             result = []
-            for row in rows:
+            for log in cursor:
                 result.append({
-                    "id": row[0],
-                    "name": row[1],
-                    "status": row[2],
-                    "timeAgo": self.calculate_time_ago(row[3])
+                    "id": log.get("_id"),
+                    "name": log.get("medicineName"),
+                    "status": log.get("action"),
+                    "timeAgo": self.calculate_time_ago(log.get("timestamp"))
                 })
             return result
-        finally:
-            cur.close()
-            conn.close()
+        except Exception as e:
+            print(f"Error getting recent activity: {e}")
+            return []
 
     def calculate_time_ago(self, timestamp_str: str) -> str:
         try:
@@ -167,153 +102,146 @@ class Database:
 
     # Medicine Queue
     def get_next_pending_medicine(self):
-        conn = self.get_conn()
-        cur = conn.cursor()
         try:
-            cur.execute("""
-                SELECT id, name, manufacturer, category, dosage, price, licence_number, expiry_date, description, status 
-                FROM medicines 
-                WHERE status = 'pending' 
-                ORDER BY id ASC 
-                LIMIT 1;
-            """)
-            row = cur.fetchone()
-            if row:
+            med = self.db.medicines.find_one({"status": "pending"}, sort=[("_id", 1)])
+            if med:
                 return {
-                    "id": row[0],
-                    "name": row[1],
-                    "manufacturer": row[2],
-                    "category": row[3],
-                    "dosage": row[4],
-                    "price": row[5],
-                    "licenceNumber": row[6],
-                    "expiryDate": row[7],
-                    "description": row[8],
-                    "status": row[9]
+                    "id": med.get("_id"),
+                    "name": med.get("name"),
+                    "manufacturer": med.get("manufacturer"),
+                    "category": med.get("category"),
+                    "dosage": med.get("dosage"),
+                    "price": med.get("price"),
+                    "licenceNumber": med.get("licenceNumber"),
+                    "expiryDate": med.get("expiryDate"),
+                    "description": med.get("description"),
+                    "status": med.get("status")
                 }
             return None
-        finally:
-            cur.close()
-            conn.close()
+        except Exception as e:
+            print(f"Error getting next pending medicine: {e}")
+            return None
 
     def get_queue_progress(self):
-        conn = self.get_conn()
-        cur = conn.cursor()
         try:
-            cur.execute("SELECT COUNT(*) FROM medicines;")
-            total_meds_count = cur.fetchone()[0]
+            total_meds_count = self.db.medicines.count_documents({})
+            stats = self.db.stats.find_one({"_id": "dashboard_stats"})
+            pending = stats.get("pending", 0) if stats else 0
 
-            cur.execute("SELECT pending FROM stats LIMIT 1;")
-            pending_row = cur.fetchone()
-            pending = pending_row[0] if pending_row else 0
-
-            # Mock standard queue progress starting at 34 / 128 reviewed
-            # If pending decreases from 128, the reviewed increases
-            # Default data has 5 medicines
+            # Default seed database has 5 medicines
             total = 128 + (total_meds_count - 5)
             reviewed = total - pending
             return {
                 "reviewed": max(0, reviewed),
                 "total": total
             }
-        finally:
-            cur.close()
-            conn.close()
+        except Exception as e:
+            print(f"Error getting queue progress: {e}")
+            return {"reviewed": 0, "total": 128}
 
     # Approve medicine
     def approve_medicine(self, medicine_id: str, admin_id: str):
-        conn = self.get_conn()
-        cur = conn.cursor()
         try:
             # Check medicine status
-            cur.execute("SELECT name, status FROM medicines WHERE id = %s;", (medicine_id,))
-            row = cur.fetchone()
-            if not row or row[1] != "pending":
+            med = self.db.medicines.find_one({"_id": medicine_id})
+            if not med or med.get("status") != "pending":
                 return None
             
-            med_name = row[0]
+            med_name = med.get("name")
 
             admin = self.get_user_by_id(admin_id)
             admin_name = admin.get("name") if admin else "System"
 
             # Update status
-            cur.execute("UPDATE medicines SET status = 'approved' WHERE id = %s;", (medicine_id,))
+            self.db.medicines.update_one({"_id": medicine_id}, {"$set": {"status": "approved"}})
 
             # Update stats
-            cur.execute("""
-                UPDATE stats 
-                SET pending = GREATEST(0, pending - 1), 
-                    approved = approved + 1, 
-                    approved_today = approved_today + 1;
-            """)
+            stats = self.db.stats.find_one({"_id": "dashboard_stats"})
+            new_pending = max(0, stats.get("pending", 0) - 1) if stats else 0
+            self.db.stats.update_one(
+                {"_id": "dashboard_stats"},
+                {"$set": {"pending": new_pending}, "$inc": {"approved": 1, "approvedToday": 1}}
+            )
 
-            # Get logs count for generating log ID
-            cur.execute("SELECT COUNT(*) FROM logs;")
-            count = cur.fetchone()[0]
-            log_id = f"LOG-{9001 + count - 5}"
+            # Generate unique log ID
+            max_log = self.db.logs.find_one({}, sort=[("_id", -1)])
+            if max_log:
+                match = re.search(r'\d+', max_log["_id"])
+                max_num = int(match.group()) if match else 9003
+                log_id = f"LOG-{max_num + 1}"
+            else:
+                log_id = "LOG-9004"
+
             now_str = self.get_formatted_timestamp()
 
             # Insert log
-            cur.execute("""
-                INSERT INTO logs (id, admin_id, admin_name, medicine_name, action, rejection_reason, timestamp)
-                VALUES (%s, %s, %s, %s, %s, %s, %s);
-            """, (log_id, admin_id, admin_name, med_name, "Approved", "-", now_str))
+            self.db.logs.insert_one({
+                "_id": log_id,
+                "id": log_id,
+                "adminId": admin_id,
+                "adminName": admin_name,
+                "medicineName": med_name,
+                "action": "Approved",
+                "rejectionReason": "-",
+                "timestamp": now_str
+            })
 
-            conn.commit()
-            
             return {
                 "id": medicine_id,
                 "name": med_name,
                 "status": "approved"
             }
         except Exception as e:
-            conn.rollback()
+            print(f"Error approving medicine: {e}")
             raise e
-        finally:
-            cur.close()
-            conn.close()
 
     # Reject medicine
     def reject_medicine(self, medicine_id: str, admin_id: str, reason: str):
-        conn = self.get_conn()
-        cur = conn.cursor()
         try:
             # Check medicine status
-            cur.execute("SELECT name, status FROM medicines WHERE id = %s;", (medicine_id,))
-            row = cur.fetchone()
-            if not row or row[1] != "pending":
+            med = self.db.medicines.find_one({"_id": medicine_id})
+            if not med or med.get("status") != "pending":
                 return None
             
-            med_name = row[0]
+            med_name = med.get("name")
 
             admin = self.get_user_by_id(admin_id)
             admin_name = admin.get("name") if admin else "System"
 
             # Update status
-            cur.execute("UPDATE medicines SET status = 'rejected' WHERE id = %s;", (medicine_id,))
+            self.db.medicines.update_one({"_id": medicine_id}, {"$set": {"status": "rejected"}})
 
             # Update stats
-            cur.execute("""
-                UPDATE stats 
-                SET pending = GREATEST(0, pending - 1), 
-                    rejected = rejected + 1, 
-                    rejected_today = rejected_today + 1;
-            """)
+            stats = self.db.stats.find_one({"_id": "dashboard_stats"})
+            new_pending = max(0, stats.get("pending", 0) - 1) if stats else 0
+            self.db.stats.update_one(
+                {"_id": "dashboard_stats"},
+                {"$set": {"pending": new_pending}, "$inc": {"rejected": 1, "rejectedToday": 1}}
+            )
 
-            # Get logs count for generating log ID
-            cur.execute("SELECT COUNT(*) FROM logs;")
-            count = cur.fetchone()[0]
-            log_id = f"LOG-{9001 + count - 5}"
+            # Generate unique log ID
+            max_log = self.db.logs.find_one({}, sort=[("_id", -1)])
+            if max_log:
+                match = re.search(r'\d+', max_log["_id"])
+                max_num = int(match.group()) if match else 9003
+                log_id = f"LOG-{max_num + 1}"
+            else:
+                log_id = "LOG-9004"
+
             now_str = self.get_formatted_timestamp()
 
             # Insert log
-            cur.execute("""
-                INSERT INTO logs (id, admin_id, admin_name, medicine_name, action, rejection_reason, timestamp)
-                VALUES (%s, %s, %s, %s, %s, %s, %s);
-            """, (log_id, admin_id, admin_name, med_name, "Rejected", reason or "Unspecified", now_str))
+            self.db.logs.insert_one({
+                "_id": log_id,
+                "id": log_id,
+                "adminId": admin_id,
+                "adminName": admin_name,
+                "medicineName": med_name,
+                "action": "Rejected",
+                "rejectionReason": reason or "Unspecified",
+                "timestamp": now_str
+            })
 
-            conn.commit()
-            
             return {
                 "id": medicine_id,
                 "name": med_name,
@@ -321,65 +249,43 @@ class Database:
                 "rejectionReason": reason
             }
         except Exception as e:
-            conn.rollback()
+            print(f"Error rejecting medicine: {e}")
             raise e
-        finally:
-            cur.close()
-            conn.close()
 
     # Get Audit Logs (with search, filter, pagination)
     def get_audit_logs(self, query: str = "", action: str = "all", date_range: str = "30", page: int = 1, limit: int = 5):
-        conn = self.get_conn()
-        cur = conn.cursor()
         try:
-            sql_filters = []
-            params = []
+            filter_dict = {}
 
             # Filter by action
             if action != "all":
-                sql_filters.append("action = %s")
-                params.append(action.capitalize())
+                filter_dict["action"] = action.capitalize()
 
             # Filter by text search
             if query:
-                sql_filters.append("(id ILIKE %s OR admin_name ILIKE %s OR medicine_name ILIKE %s OR rejection_reason ILIKE %s)")
-                q_param = f"%{query}%"
-                params.extend([q_param, q_param, q_param, q_param])
+                regex_query = {"$regex": re.escape(query), "$options": "i"}
+                filter_dict["$or"] = [
+                    {"_id": regex_query},
+                    {"adminName": regex_query},
+                    {"medicineName": regex_query},
+                    {"rejectionReason": regex_query}
+                ]
 
-            filter_clause = ""
-            if sql_filters:
-                filter_clause = "WHERE " + " AND ".join(sql_filters)
+            total_items = self.db.logs.count_documents(filter_dict)
 
-            # Count query
-            count_query = f"SELECT COUNT(*) FROM logs {filter_clause};"
-            cur.execute(count_query, params)
-            total_items = cur.fetchone()[0]
-
-            # Results query
-            limit_val = limit
-            offset_val = (page - 1) * limit
-            
-            results_query = f"""
-                SELECT id, admin_id, admin_name, medicine_name, action, rejection_reason, timestamp 
-                FROM logs 
-                {filter_clause} 
-                ORDER BY id DESC 
-                LIMIT %s OFFSET %s;
-            """
-            
-            cur.execute(results_query, params + [limit_val, offset_val])
-            rows = cur.fetchall()
+            # Query results
+            cursor = self.db.logs.find(filter_dict).sort("_id", -1).skip((page - 1) * limit).limit(limit)
 
             logs_list = []
-            for row in rows:
+            for doc in cursor:
                 logs_list.append({
-                    "id": row[0],
-                    "adminId": row[1],
-                    "adminName": row[2],
-                    "medicineName": row[3],
-                    "action": row[4],
-                    "rejectionReason": row[5],
-                    "timestamp": row[6]
+                    "id": doc.get("_id"),
+                    "adminId": doc.get("adminId"),
+                    "adminName": doc.get("adminName"),
+                    "medicineName": doc.get("medicineName"),
+                    "action": doc.get("action"),
+                    "rejectionReason": doc.get("rejectionReason"),
+                    "timestamp": doc.get("timestamp")
                 })
 
             total_pages = (total_items + limit - 1) // limit if limit > 0 else 1
@@ -393,23 +299,25 @@ class Database:
                     "limit": limit
                 }
             }
-        finally:
-            cur.close()
-            conn.close()
+        except Exception as e:
+            print(f"Error getting audit logs: {e}")
+            return {"logs": [], "pagination": {"totalItems": 0, "totalPages": 1, "currentPage": 1, "limit": limit}}
 
     # Upload new medicine
     def upload_medicine(self, medicine_data: dict):
-        conn = self.get_conn()
-        cur = conn.cursor()
         try:
-            # Auto-generate ID
-            cur.execute("SELECT COUNT(*) FROM medicines;")
-            count = cur.fetchone()[0]
-            next_num = 4583 + count - 5
-            medicine_id = f"NMD-{next_num}"
+            # Generate unique medicine ID
+            max_med = self.db.medicines.find_one({}, sort=[("_id", -1)])
+            if max_med:
+                match = re.search(r'\d+', max_med["_id"])
+                max_num = int(match.group()) if match else 4587
+                med_id = f"NMD-{max_num + 1}"
+            else:
+                med_id = "NMD-4589"
 
             new_med = {
-                "id": medicine_id,
+                "_id": med_id,
+                "id": med_id,
                 "name": medicine_data.get("name"),
                 "manufacturer": medicine_data.get("manufacturer") or "Unknown Manufacturer",
                 "category": medicine_data.get("category") or "General",
@@ -421,36 +329,18 @@ class Database:
                 "status": "pending"
             }
 
-            cur.execute("""
-                INSERT INTO medicines (id, name, manufacturer, category, dosage, price, licence_number, expiry_date, description, status)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending');
-            """, (
-                new_med["id"],
-                new_med["name"],
-                new_med["manufacturer"],
-                new_med["category"],
-                new_med["dosage"],
-                new_med["price"],
-                new_med["licenceNumber"],
-                new_med["expiryDate"],
-                new_med["description"]
-            ))
+            self.db.medicines.insert_one(new_med)
 
             # Update stats
-            cur.execute("""
-                UPDATE stats 
-                SET pending = pending + 1, 
-                    pending_today = pending_today + 1;
-            """)
+            self.db.stats.update_one(
+                {"_id": "dashboard_stats"},
+                {"$inc": {"pending": 1, "pendingToday": 1}}
+            )
 
-            conn.commit()
             return new_med
         except Exception as e:
-            conn.rollback()
+            print(f"Error uploading medicine: {e}")
             raise e
-        finally:
-            cur.close()
-            conn.close()
 
     # Utility helpers
     def get_formatted_timestamp(self) -> str:

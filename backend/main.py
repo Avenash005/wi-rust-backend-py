@@ -71,10 +71,6 @@ class LoginRequest(BaseModel):
     email: str
     password: str
 
-class GoogleLoginRequest(BaseModel):
-    email: str
-    name: str
-
 class RejectionRequest(BaseModel):
     reason: str
 
@@ -143,52 +139,6 @@ async def login(data: LoginRequest, response: Response):
     return {
         "message": "Login successful.",
         "user": user_response
-    }
-
-# 1b. Google Login
-@app.post("/api/auth/google-login")
-async def google_login(data: GoogleLoginRequest, response: Response):
-    email = data.email.strip()
-    name = data.name
-
-    if not email or not name:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email and name are required."
-        )
-
-    # Get or create user in Postgres
-    user = db.get_or_create_google_user(email, name)
-
-    # Generate JWT
-    token_payload = {
-        "id": user.get("id"),
-        "name": user.get("name"),
-        "email": user.get("email"),
-        "role": user.get("role"),
-        "exp": datetime.utcnow() + timedelta(hours=8)
-    }
-    
-    token = jwt.encode(token_payload, JWT_SECRET, algorithm=ALGORITHM)
-
-    # Set Cookie
-    response.set_cookie(
-        key="token",
-        value=token,
-        httponly=True,
-        max_age=8 * 3600,
-        secure=False,
-        samesite="lax"
-    )
-
-    return {
-        "message": "Login successful via Google.",
-        "user": {
-            "id": user.get("id"),
-            "name": user.get("name"),
-            "email": user.get("email"),
-            "role": user.get("role")
-        }
     }
 
 # 2. Logout
