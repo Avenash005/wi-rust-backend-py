@@ -5,7 +5,7 @@ from pymongo import MongoClient
 
 class Database:
     def __init__(self):
-        mongo_uri = os.getenv("MONGO_URI", "mongodb://localhost:27017/")
+        mongo_uri = os.getenv("MONGODB_URI") or os.getenv("MONGO_URI") or "mongodb://localhost:27017/"
         self.client = MongoClient(mongo_uri)
         self.db = self.client.netmeds_db
 

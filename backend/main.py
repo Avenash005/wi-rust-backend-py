@@ -270,4 +270,6 @@ else:
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=PORT, reload=True)
+
+    is_production = os.getenv("RENDER", "").lower() == "true" or os.getenv("ENVIRONMENT", "").lower() == "production"
+    uvicorn.run(app, host="0.0.0.0", port=PORT, reload=not is_production)

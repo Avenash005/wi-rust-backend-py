@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: wi-rust-backend-py
+    env: python
+    plan: free
+    buildCommand: |
+      cd frontend && npm install && npm run build
+      cd ../backend && pip install -r requirements.txt
+    startCommand: |
+      cd backend && python main.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: PORT
+        value: 10000
+      - key: RENDER
+        value: true
+      - key: JWT_SECRET
+        value: netmeds-medicine-approval-secret-key-12345
